@@ -19,6 +19,8 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+import aiohttp
+
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.config_entry_oauth2_flow import CLOCK_OUT_OF_SYNC_MAX_SEC
@@ -146,6 +148,13 @@ class NuheatSignalRManager:
             except asyncio.CancelledError:
                 _LOGGER.debug("SignalR connection loop cancelled")
                 break
+            except aiohttp.ClientResponseError as err:
+                # The hub refused the WebSocket upgrade (401 on a stale token, 5xx
+                # in an outage). Log the status only: the exception's message
+                # carries the request URL, and logs get pasted into issues.
+                _LOGGER.warning(
+                    "SignalR hub rejected the connection: HTTP %s", err.status
+                )
             except Exception:
                 _LOGGER.exception("SignalR connection error")
 
@@ -193,12 +202,16 @@ class NuheatSignalRManager:
         """
         rotate = False
         token = await self._get_access_token()
-        url = f"{SIGNALR_HUB_URL}?token={token}"
 
         _LOGGER.debug("Connecting to SignalR hub at %s", SIGNALR_HUB_URL)
 
+        # The token goes in the Authorization header only. It used to be repeated
+        # as a ?token= query parameter, which put it in the URL that aiohttp
+        # quotes in its exception messages - so a rejected connection logged the
+        # token on every reconnect. The hub accepts the header alone (verified
+        # 2026-11-29: header-only connects and subscribes).
         async with self._websession.ws_connect(
-            url,
+            SIGNALR_HUB_URL,
             headers={"Authorization": f"Bearer {token}"},
             heartbeat=20,  # Send ping every 20s, aiohttp waits 15s for PONG
             timeout=HANDSHAKE_TIMEOUT,
