@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Mapping
 from datetime import timedelta
@@ -17,178 +16,15 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_entry_oauth2_flow
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import API_URL, DOMAIN
+from .api import NuheatConductorAPI
+from .const import DOMAIN
 from .signalr import NuheatSignalRManager
 
 _LOGGER = logging.getLogger(__name__)
 
 SCAN_INTERVAL = timedelta(seconds=90)
-
-
-class NuheatConductorAPI:
-    """API client for Nuheat Conductor thermostats using OAuth2 session."""
-
-    def __init__(
-        self,
-        session: config_entry_oauth2_flow.OAuth2Session,
-        websession,
-    ) -> None:
-        """Initialize the API client."""
-        self._oauth_session = session
-        self._websession = websession
-
-    async def _get_access_token(self) -> str:
-        """Get a valid access token."""
-        await self._oauth_session.async_ensure_token_valid()
-        return self._oauth_session.token["access_token"]
-
-    async def _make_request(
-        self, method: str, endpoint: str, **kwargs: Any
-    ) -> dict | list | None:
-        """Make an authenticated API request."""
-        try:
-            access_token = await self._get_access_token()
-        except Exception:
-            _LOGGER.exception("Failed to get access token")
-            return None
-
-        headers = kwargs.pop("headers", {})
-        headers["Authorization"] = f"Bearer {access_token}"
-        headers["Accept"] = "application/json"
-
-        url = f"{API_URL}{endpoint}"
-
-        try:
-            async with (
-                asyncio.timeout(10),
-                self._websession.request(
-                    method, url, headers=headers, **kwargs
-                ) as resp,
-            ):
-                if resp.status == 401:
-                    _LOGGER.warning("Received 401, token may be invalid")
-                    return None
-                if resp.status == 200:
-                    return await resp.json()
-                if resp.status == 204:
-                    # 204 No Content - success with no body (common for PUT/POST)
-                    return {}
-                # Log detailed error information for non-success responses
-                error_body = await resp.text()
-                _LOGGER.error(
-                    "Request to %s failed: %s - Response: %s",
-                    endpoint,
-                    resp.status,
-                    error_body,
-                )
-                return None
-        except TimeoutError:
-            _LOGGER.error("Timeout during request to %s", endpoint)
-            return None
-        except Exception:
-            _LOGGER.exception("Error during request to %s", endpoint)
-            return None
-
-    async def get_thermostats(self) -> list[Any]:
-        """Get list of thermostats."""
-        data = await self._make_request("GET", "/api/v1/Thermostat")
-        if isinstance(data, list):
-            return data
-        return []
-
-    async def get_groups(self) -> list[Any]:
-        """Get list of thermostat groups."""
-        data = await self._make_request("GET", "/api/v1/Group")
-        if isinstance(data, list):
-            return data
-        return []
-
-    async def set_group_away_mode(self, group_id: str, away_mode: bool) -> bool:
-        """Set away mode for a group.
-
-        Args:
-            group_id: The group ID
-            away_mode: True to enable away mode, False to disable
-
-        """
-        data = {"groupId": group_id, "awayMode": away_mode}
-        _LOGGER.debug("Setting group away mode: %s", data)
-        result = await self._make_request("PUT", "/api/v1/Group", json=data)
-        return result is not None
-
-    async def get_account_info(self) -> dict | None:
-        """Get account information including temperature scale preference."""
-        data = await self._make_request("GET", "/api/v1/Account")
-        if isinstance(data, dict):
-            return data
-        return None
-
-    async def get_thermostat_data(self, thermostat_id: str) -> dict | None:
-        """Get data for a specific thermostat."""
-        data = await self._make_request("GET", f"/api/v1/Thermostat/{thermostat_id}")
-        if isinstance(data, dict):
-            return data
-        return None
-
-    async def set_target_temperature(
-        self, thermostat_id: str, temperature: float, name: str = "", mode: int = 2
-    ) -> bool:
-        """Set target temperature for a thermostat.
-
-        Args:
-            thermostat_id: The thermostat serial number
-            temperature: Target temperature in user's preferred unit (Celsius or Fahrenheit)
-            name: The thermostat name
-            mode: Schedule mode (1=schedule, 2=temporary hold, 3=permanent hold)
-
-        """
-        # Convert temperature to integer format (30.0 = 3000)
-        temp_int = int(temperature * 100)
-        _LOGGER.debug(
-            "API set_target_temperature: temp_float=%s, temp_int=%s, mode=%s",
-            temperature,
-            temp_int,
-            mode,
-        )
-        # Include all fields from the API schema
-        data = {
-            "serialNumber": thermostat_id,
-            "name": name,
-            "setPointTemp": temp_int,
-            "scheduleMode": mode,
-            "holdSetPointDateTime": None,  # null for temporary/permanent hold
-        }
-        _LOGGER.debug("Sending to API: %s", data)
-        result = await self._make_request("PUT", "/api/v1/Thermostat", json=data)
-        return result is not None
-
-    async def set_schedule_mode(
-        self,
-        thermostat_id: str,
-        mode: int,
-        name: str = "",
-        current_temp: float | None = None,
-    ) -> bool:
-        """Set the schedule mode for a thermostat.
-
-        When switching to Hold or Permanent Hold, the current setpoint must be
-        included in the payload or the API may reset the temperature to 0.
-        """
-        data: dict = {"serialNumber": thermostat_id, "scheduleMode": mode}
-        if name:
-            data["name"] = name
-        # Always include the setpoint when switching to Hold or Permanent Hold
-        # to prevent the API from resetting the temperature to 0
-        if current_temp is not None and mode in (2, 3):
-            data["setPointTemp"] = int(current_temp * 100)
-            data["holdSetPointDateTime"] = None
-        _LOGGER.debug("Setting schedule mode: %s", data)
-        result = await self._make_request("PUT", "/api/v1/Thermostat", json=data)
-        return result is not None
 
 
 async def async_setup_entry(
@@ -197,71 +33,65 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Nuheat Conductor climate platform from config entry."""
+    # The thermostats and groups were fetched in __init__.py, which raises
+    # ConfigEntryNotReady if the API could not be reached, so an empty list here
+    # means the account really has no thermostats.
     entry_data = hass.data[DOMAIN][entry.entry_id]
-    oauth_session = entry_data["session"]
+    api: NuheatConductorAPI = entry_data["api"]
     signalr_manager: NuheatSignalRManager = entry_data["signalr"]
-    websession = async_get_clientsession(hass)
+    thermostats: list = entry_data["thermostats"]
+    groups: list = entry_data["groups"]
+    account_info: dict | None = entry_data["account_info"]
 
-    api = NuheatConductorAPI(oauth_session, websession)
+    # Account info gives user preferences (e.g. clock format).
+    # Note: the Nuheat API always returns raw temperature values in Celsius,
+    # regardless of the account's "temperatureScale" display preference (that
+    # preference only affects the Nuheat app's own UI). Home Assistant is told
+    # the native unit is Celsius so it can convert to the user's configured
+    # display unit automatically.
+    temp_scale = UnitOfTemperature.CELSIUS
+    use_12_hour = True  # Default to 12-hour clock
 
-    try:
-        # Get account info to determine user preferences (e.g. clock format).
-        # Note: the Nuheat API always returns raw temperature values in Celsius,
-        # regardless of the account's "temperatureScale" display preference (that
-        # preference only affects the Nuheat app's own UI). Home Assistant is told
-        # the native unit is Celsius so it can convert to the user's configured
-        # display unit automatically.
-        account_info = await api.get_account_info()
-        temp_scale = UnitOfTemperature.CELSIUS
-        use_12_hour = True  # Default to 12-hour clock
-
-        if account_info:
-            use_12_hour = account_info.get("use12Hour", True)
-            _LOGGER.debug(
-                "Account preferences - temperature scale: %s, use 12-hour: %s",
-                account_info.get("temperatureScale"),
-                use_12_hour,
-            )
-
-        # Get thermostats
-        thermostats = await api.get_thermostats()
-        _LOGGER.debug("Found %d thermostats", len(thermostats))
-        if not thermostats:
-            _LOGGER.warning(
-                "No thermostats returned from API — check account credentials "
-                "and that thermostats are visible in the Nuheat app"
-            )
-
-        # Get groups
-        groups = await api.get_groups()
-        _LOGGER.debug("Found %d groups", len(groups))
-
-        # Create thermostat entities
-        entities = [
-            NuheatConductorThermostat(
-                api,
-                thermostat,
-                entry.entry_id,
-                temp_scale,
-                use_12_hour,
-                signalr_manager,
-            )
-            for thermostat in thermostats
-        ]
-
-        # Create group entities
-        entities.extend(
-            [
-                NuheatConductorGroup(
-                    api, group, entry.entry_id, temp_scale, use_12_hour, signalr_manager
-                )
-                for group in groups
-            ]
+    if account_info:
+        use_12_hour = account_info.get("use12Hour", True)
+        _LOGGER.debug(
+            "Account preferences - temperature scale: %s, use 12-hour: %s",
+            account_info.get("temperatureScale"),
+            use_12_hour,
         )
 
-        async_add_entities(entities, True)
-    except Exception:
-        _LOGGER.exception("Failed to get thermostats and groups")
+    _LOGGER.debug("Found %d thermostats", len(thermostats))
+    if not thermostats:
+        _LOGGER.warning(
+            "The Nuheat account has no thermostats - check that they are "
+            "visible in the Nuheat app"
+        )
+    _LOGGER.debug("Found %d groups", len(groups))
+
+    # Create thermostat entities
+    entities = [
+        NuheatConductorThermostat(
+            api,
+            thermostat,
+            entry.entry_id,
+            temp_scale,
+            use_12_hour,
+            signalr_manager,
+        )
+        for thermostat in thermostats
+    ]
+
+    # Create group entities
+    entities.extend(
+        [
+            NuheatConductorGroup(
+                api, group, entry.entry_id, temp_scale, use_12_hour, signalr_manager
+            )
+            for group in groups
+        ]
+    )
+
+    async_add_entities(entities, True)
 
 
 class NuheatConductorThermostat(ClimateEntity):

@@ -301,8 +301,6 @@ Then restart Home Assistant and check logs at **Settings** → **System** → **
 
 ## Support
 
-Note: This project is no longer actively maintained (see status above).
-
 * **Issues:** [GitHub Issues](https://github.com/jc22zhao/HA-Nuheat-Conductor/issues)
 * **Discussions:** [GitHub Discussions](https://github.com/jc22zhao/HA-Nuheat-Conductor/discussions)
 * **Home Assistant Community:** [Home Assistant Forums](https://community.home-assistant.io/)
@@ -330,7 +328,3 @@ This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENS
 ## Disclaimer
 
 This is an unofficial integration and is not affiliated with, endorsed by, or supported by Nuheat. Use at your own risk.
-
----
-
-**Current Version:** 1.0.0-beta.9 (final release, unmaintained)

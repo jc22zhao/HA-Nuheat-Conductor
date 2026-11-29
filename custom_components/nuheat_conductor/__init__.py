@@ -17,7 +17,9 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .api import NuheatConductorAPI, NuheatConductorApiError
 from .config_flow import NuheatConductorLocalOAuth2Implementation
 from .const import DOMAIN
 from .signalr import NuheatSignalRManager
@@ -83,15 +85,37 @@ async def async_setup_entry(
             f"Could not reach the NuHeat token endpoint: {err}"
         ) from err
 
+    # Fetch the thermostats and groups here, before forwarding to the climate
+    # platform. A failed request (timeout, 5xx, network not up yet) must be told
+    # apart from an account that really has no thermostats: the old platform code
+    # turned every failure into an empty list, so an entry set up while the API
+    # was unreachable loaded with no entities and never retried. Raising
+    # ConfigEntryNotReady makes HA retry with backoff. It has to be raised here:
+    # HA rejects it from a forwarded platform's async_setup_entry.
+    api = NuheatConductorAPI(session, async_get_clientsession(hass))
+    try:
+        thermostats = await api.get_thermostats(strict=True)
+        groups = await api.get_groups(strict=True)
+    except NuheatConductorApiError as err:
+        raise ConfigEntryNotReady(
+            f"Could not fetch thermostats from the NuHeat API: {err}"
+        ) from err
+    # Account preferences only pick the clock format; climate.py defaults it.
+    account_info = await api.get_account_info()
+
     # Create and start the SignalR manager for real-time notifications
     signalr_manager = NuheatSignalRManager(hass, session)
     await signalr_manager.async_start()
 
-    # Store both the session and SignalR manager for use by climate.py
+    # Store the API client, the fetched data and the SignalR manager for climate.py
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = {
         "session": session,
         "signalr": signalr_manager,
+        "api": api,
+        "thermostats": thermostats,
+        "groups": groups,
+        "account_info": account_info,
     }
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
